@@ -24,13 +24,14 @@ MODEL_PATH = "cybersentinel_model.pkl"
 if not os.path.exists(MODEL_PATH):
     st.error("Trained model file not found.")
     st.stop()
-if not os.path.exists(MODEL_PATH):
-    st.error("Trained model file not found.")
-    st.stop()
 
-saved = joblib.load(MODEL_PATH)
-model = saved["model"]
-features = saved["features"]
+try:
+    saved = joblib.load(MODEL_PATH)
+    model = saved["model"]
+    features = saved["features"]
+except Exception as error:
+    st.error(f"Model loading failed: {error}")
+    st.stop()
 
 # Network dataset feature names
 columns = [
@@ -56,96 +57,167 @@ st.divider()
 
 st.header("Upload Network Traffic Data")
 
-uploaded = st.file_uploader(
-    "Upload a headerless NSL-KDD CSV file",
-    type=["csv"]
+uploaded_files = st.file_uploader(
+    "Upload one or multiple headerless NSL-KDD CSV files",
+    type=["csv"],
+    accept_multiple_files=True
 )
 
-if uploaded is not None:
+if uploaded_files:
 
-    try:
-        data = pd.read_csv(uploaded, header=None)
+    all_results = []
+    errors = []
 
-        # Remove label and difficulty columns
-        if data.shape[1] == 43:
-            data = data.iloc[:, :41]
+    for uploaded in uploaded_files:
 
-        if data.shape[1] != 41:
-            st.error(
-                "Please upload a CSV with 41 network features "
-                "or 43 columns including label and difficulty."
+        try:
+            data = pd.read_csv(uploaded, header=None)
+
+            # Accept 41 features or 43 columns
+            if data.shape[1] == 43:
+                data = data.iloc[:, :41]
+
+            if data.shape[1] != 41:
+                errors.append(
+                    f"{uploaded.name}: Invalid number of columns."
+                )
+                continue
+
+            data.columns = columns
+
+            # Convert categorical features
+            processed = pd.get_dummies(
+                data,
+                columns=["protocol_type", "service", "flag"]
             )
-            st.stop()
 
-        data.columns = columns
+            # Match training features
+            processed = processed.reindex(
+                columns=features,
+                fill_value=0
+            )
 
-        st.success("Network traffic data loaded!")
+            predictions = model.predict(processed)
 
-        # Convert categorical features
-        processed = pd.get_dummies(
-            data,
-            columns=["protocol_type", "service", "flag"]
+            results = data.copy()
+
+            results["Prediction"] = [
+                "Normal" if value == 0 else "Suspicious"
+                for value in predictions
+            ]
+
+            if hasattr(model, "predict_proba"):
+                confidence = model.predict_proba(
+                    processed
+                ).max(axis=1)
+
+                results["Model Confidence"] = (
+                    confidence * 100
+                ).round(2)
+
+            results.insert(
+                0, "Source File", uploaded.name
+            )
+
+            all_results.append(results)
+
+        except Exception as error:
+            errors.append(
+                f"{uploaded.name}: {str(error)}"
+            )
+
+    # Display errors if any
+    for error in errors:
+        st.error(error)
+
+    if all_results:
+
+        final_results = pd.concat(
+            all_results,
+            ignore_index=True
         )
 
-        # Match training feature structure
-        processed = processed.reindex(
-            columns=features,
-            fill_value=0
+        normal = int(
+            (final_results["Prediction"] == "Normal").sum()
         )
 
-        predictions = model.predict(processed)
+        suspicious = int(
+            (final_results["Prediction"] == "Suspicious").sum()
+        )
 
-        results = data.copy()
-
-        results["Prediction"] = [
-            "Normal" if value == 0 else "Suspicious"
-            for value in predictions
-        ]
-
-        if hasattr(model, "predict_proba"):
-            confidence = model.predict_proba(processed).max(axis=1)
-            results["Model Confidence"] = (
-                confidence * 100
-            ).round(2)
-
-        normal = int((predictions == 0).sum())
-        suspicious = int((predictions == 1).sum())
+        st.success(
+            f"Successfully analysed {len(all_results)} file(s)!"
+        )
 
         st.divider()
         st.header("Threat Detection Results")
 
         col1, col2, col3 = st.columns(3)
 
-        col1.metric("Total Records", len(results))
-        col2.metric("Normal Traffic", normal)
-        col3.metric("Suspicious Traffic", suspicious)
+        col1.metric(
+            "Total Records", len(final_results)
+        )
+
+        col2.metric(
+            "Normal Traffic", normal
+        )
+
+        col3.metric(
+            "Suspicious Traffic", suspicious
+        )
 
         st.subheader("Traffic Classification")
+
         st.bar_chart(
-            pd.DataFrame({
-                "Records": [normal, suspicious]
-            }, index=["Normal", "Suspicious"])
+            pd.DataFrame(
+                {"Records": [normal, suspicious]},
+                index=["Normal", "Suspicious"]
+            )
+        )
+
+        st.subheader("File-wise Analysis")
+
+        file_summary = (
+            final_results.groupby(
+                ["Source File", "Prediction"]
+            ).size().unstack(fill_value=0)
+        )
+
+        st.dataframe(
+            file_summary,
+            use_container_width=True
         )
 
         st.subheader("Prediction Details")
-        st.dataframe(results, use_container_width=True)
 
-        csv = results.to_csv(index=False).encode("utf-8")
+        st.dataframe(
+            final_results,
+            use_container_width=True
+        )
+
+        csv = final_results.to_csv(
+            index=False
+        ).encode("utf-8")
 
         st.download_button(
-            "Download Prediction Report",
+            "Download Combined Prediction Report",
             data=csv,
-            file_name="cybersentinel_report.csv",
+            file_name="cybersentinel_combined_report.csv",
             mime="text/csv"
         )
 
-    except Exception as error:
-        st.error(f"Could not process the file: {error}")
+    else:
+        st.warning(
+            "No valid CSV files were processed."
+        )
 
 else:
-    st.info("Upload an NSL-KDD CSV file to begin analysis.")
+    st.info(
+        "Upload one or multiple NSL-KDD CSV files to begin analysis."
+    )
 
 st.divider()
+
 st.caption(
     "CyberSentinel AI | Educational ML-based intrusion detection. "
     "Predictions require independent security verification."
