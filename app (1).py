@@ -214,6 +214,7 @@ if st.session_state.results is not None:
     )
 
     total = len(results)
+    detection_rate = suspicious / total * 100 if total else 0
 
     # ---------------- THREAT SEVERITY ----------------
 
