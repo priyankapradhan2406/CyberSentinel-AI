@@ -4,11 +4,19 @@ import pandas as pd
 import joblib
 import os
 import plotly.express as px
+
 from io import BytesIO
 from datetime import datetime
+
 from reportlab.lib.pagesizes import A4
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table
+from reportlab.platypus import (
+    SimpleDocTemplate,
+    Paragraph,
+    Spacer,
+    Table
+)
 from reportlab.lib.styles import getSampleStyleSheet
+
 
 # ---------------- PAGE CONFIG ----------------
 
@@ -17,6 +25,9 @@ st.set_page_config(
     page_icon="🛡️",
     layout="wide"
 )
+
+
+# ---------------- CUSTOM DESIGN ----------------
 
 st.markdown("""
 <style>
@@ -34,10 +45,14 @@ h1, h2, h3 {
 </style>
 """, unsafe_allow_html=True)
 
+
 # ---------------- HEADER ----------------
 
 st.title("🛡️ CyberSentinel AI")
-st.subheader("Advanced AI-Powered Network Threat Detection")
+
+st.subheader(
+    "Advanced AI-Powered Network Threat Detection"
+)
 
 st.caption(
     "Machine Learning | Network Security | Threat Analytics"
@@ -48,22 +63,30 @@ st.info(
     "and classify network records."
 )
 
+
 # ---------------- MODEL LOADING ----------------
 
-MODEL_PATH = "cybersentinel_model.pkl"
+MODEL_PATH = "cybersentinel_model_v2.pkl"
 
 if not os.path.exists(MODEL_PATH):
-    st.error("Trained model file not found.")
+    st.error(
+        "V2 trained model file not found. "
+        "Please upload cybersentinel_model_v2.pkl "
+        "to your GitHub repository."
+    )
     st.stop()
 
 try:
     saved = joblib.load(MODEL_PATH)
+
     model = saved["model"]
     features = saved["features"]
+    threshold = float(saved.get("threshold", 0.5))
 
 except Exception as error:
     st.error(f"Model loading failed: {error}")
     st.stop()
+
 
 # ---------------- DATASET FEATURES ----------------
 
@@ -86,6 +109,7 @@ columns = [
     "dst_host_rerror_rate", "dst_host_srv_rerror_rate"
 ]
 
+
 # ---------------- SIDEBAR ----------------
 
 st.sidebar.title("🛡️ Navigation")
@@ -102,13 +126,23 @@ page = st.sidebar.radio(
 )
 
 st.sidebar.divider()
-st.sidebar.success("ML Model Loaded")
-st.sidebar.caption("CyberSentinel AI v2.0")
+
+st.sidebar.success("V2 ML Model Loaded")
+
+st.sidebar.caption(
+    "CyberSentinel AI v2.0"
+)
+
+st.sidebar.caption(
+    f"Detection threshold: {threshold:.2f}"
+)
+
 
 # ---------------- SESSION STATE ----------------
 
 if "results" not in st.session_state:
     st.session_state.results = None
+
 
 # ---------------- FILE UPLOAD ----------------
 
@@ -120,6 +154,7 @@ uploaded_files = st.file_uploader(
     accept_multiple_files=True
 )
 
+
 if uploaded_files:
 
     all_results = []
@@ -128,8 +163,15 @@ if uploaded_files:
     for uploaded in uploaded_files:
 
         try:
-            data = pd.read_csv(uploaded, header=None)
+            uploaded.seek(0)
 
+            data = pd.read_csv(
+                uploaded,
+                header=None
+            )
+
+            # NSL-KDD has 41 input features,
+            # followed by label and difficulty.
             if data.shape[1] == 43:
                 data = data.iloc[:, :41]
 
@@ -141,36 +183,75 @@ if uploaded_files:
 
             data.columns = columns
 
+            # Convert categorical columns into dummy variables.
             processed = pd.get_dummies(
                 data,
-                columns=["protocol_type", "service", "flag"]
+                columns=[
+                    "protocol_type",
+                    "service",
+                    "flag"
+                ]
             )
 
+            # Match the exact feature columns used in training.
             processed = processed.reindex(
                 columns=features,
                 fill_value=0
             )
 
-            predictions = model.predict(processed)
+            # ---------------- V2 PREDICTION ----------------
+
+            if not hasattr(model, "predict_proba"):
+                errors.append(
+                    f"{uploaded.name}: Model does not support "
+                    "probability predictions."
+                )
+                continue
+
+            probabilities = model.predict_proba(
+                processed
+            )
+
+            if 1 not in list(model.classes_):
+                errors.append(
+                    f"{uploaded.name}: Attack class 1 not found "
+                    "in the model."
+                )
+                continue
+
+            attack_index = list(
+                model.classes_
+            ).index(1)
+
+            attack_probability = probabilities[
+                :, attack_index
+            ]
+
+            predictions = (
+                attack_probability >= threshold
+            ).astype(int)
 
             results = data.copy()
 
-            # Preserve the original model's label convention.
+            # Convert model predictions into labels.
             results["Prediction"] = [
                 "Normal" if value == 0 else "Suspicious"
                 for value in predictions
             ]
 
-            if hasattr(model, "predict_proba"):
+            # Confidence of the predicted class.
+            results["Model Confidence"] = [
+                (1 - probability) * 100
+                if prediction == 0
+                else probability * 100
 
-                probabilities = model.predict_proba(processed)
+                for prediction, probability
+                in zip(predictions, attack_probability)
+            ]
 
-                results["Model Confidence"] = (
-                    probabilities.max(axis=1) * 100
-                ).round(2)
-
-            else:
-                results["Model Confidence"] = None
+            results["Model Confidence"] = (
+                results["Model Confidence"].round(2)
+            )
 
             results.insert(
                 0,
@@ -181,6 +262,7 @@ if uploaded_files:
             all_results.append(results)
 
         except Exception as error:
+
             errors.append(
                 f"{uploaded.name}: {str(error)}"
             )
@@ -201,6 +283,9 @@ if uploaded_files:
             f"Successfully analysed {len(all_results)} file(s)."
         )
 
+
+# ---------------- DISPLAY RESULTS ----------------
+
 if st.session_state.results is not None:
 
     results = st.session_state.results
@@ -214,7 +299,11 @@ if st.session_state.results is not None:
     )
 
     total = len(results)
-    detection_rate = suspicious / total * 100 if total else 0
+
+    detection_rate = (
+        suspicious / total * 100 if total else 0
+    )
+
 
     # ---------------- THREAT SEVERITY ----------------
 
@@ -236,10 +325,12 @@ if st.session_state.results is not None:
 
         return "Low"
 
+
     results["Threat Severity"] = results.apply(
         severity,
         axis=1
     )
+
 
     # ---------------- SECURITY OVERVIEW ----------------
 
@@ -249,12 +340,19 @@ if st.session_state.results is not None:
 
         col1, col2, col3, col4 = st.columns(4)
 
-        col1.metric("Total Records", total)
-        col2.metric("Normal Traffic", normal)
-        col3.metric("Suspicious Traffic", suspicious)
+        col1.metric(
+            "Total Records",
+            total
+        )
 
-        detection_rate = (
-            suspicious / total * 100 if total else 0
+        col2.metric(
+            "Normal Traffic",
+            normal
+        )
+
+        col3.metric(
+            "Suspicious Traffic",
+            suspicious
         )
 
         col4.metric(
@@ -267,8 +365,14 @@ if st.session_state.results is not None:
         st.subheader("Traffic Classification")
 
         chart_data = pd.DataFrame({
-            "Category": ["Normal", "Suspicious"],
-            "Records": [normal, suspicious]
+            "Category": [
+                "Normal",
+                "Suspicious"
+            ],
+            "Records": [
+                normal,
+                suspicious
+            ]
         })
 
         fig = px.pie(
@@ -279,7 +383,10 @@ if st.session_state.results is not None:
             title="Network Traffic Distribution"
         )
 
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(
+            fig,
+            use_container_width=True
+        )
 
         st.subheader("Threat Severity")
 
@@ -289,7 +396,10 @@ if st.session_state.results is not None:
             .reset_index()
         )
 
-        severity_data.columns = ["Severity", "Records"]
+        severity_data.columns = [
+            "Severity",
+            "Records"
+        ]
 
         fig2 = px.bar(
             severity_data,
@@ -298,7 +408,11 @@ if st.session_state.results is not None:
             title="Threat Severity Distribution"
         )
 
-        st.plotly_chart(fig2, use_container_width=True)
+        st.plotly_chart(
+            fig2,
+            use_container_width=True
+        )
+
 
     # ---------------- THREAT DETECTION ----------------
 
@@ -328,17 +442,25 @@ if st.session_state.results is not None:
             )
 
         else:
-            st.success("No suspicious records were identified.")
+
+            st.success(
+                "No suspicious records were identified."
+            )
 
         st.subheader("Severity Classification")
 
         st.dataframe(
             results[
-                ["Source File", "Prediction", "Threat Severity",
-                 "Model Confidence"]
+                [
+                    "Source File",
+                    "Prediction",
+                    "Threat Severity",
+                    "Model Confidence"
+                ]
             ],
             use_container_width=True
         )
+
 
     # ---------------- TRAFFIC ANALYTICS ----------------
 
@@ -354,7 +476,10 @@ if st.session_state.results is not None:
             .reset_index()
         )
 
-        protocol_data.columns = ["Protocol", "Records"]
+        protocol_data.columns = [
+            "Protocol",
+            "Records"
+        ]
 
         fig = px.bar(
             protocol_data,
@@ -363,14 +488,19 @@ if st.session_state.results is not None:
             title="Network Protocol Analysis"
         )
 
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(
+            fig,
+            use_container_width=True
+        )
 
         st.subheader("Source File Analysis")
 
         file_data = (
             results.groupby(
                 ["Source File", "Prediction"]
-            ).size().reset_index(name="Records")
+            )
+            .size()
+            .reset_index(name="Records")
         )
 
         fig2 = px.bar(
@@ -381,7 +511,10 @@ if st.session_state.results is not None:
             barmode="group"
         )
 
-        st.plotly_chart(fig2, use_container_width=True)
+        st.plotly_chart(
+            fig2,
+            use_container_width=True
+        )
 
         st.subheader("Network Data Preview")
 
@@ -389,6 +522,7 @@ if st.session_state.results is not None:
             results,
             use_container_width=True
         )
+
 
     # ---------------- AI INSIGHTS ----------------
 
@@ -401,31 +535,29 @@ if st.session_state.results is not None:
             "the trained machine learning model."
         )
 
-        if "Model Confidence" in results:
+        st.subheader("Prediction Confidence")
 
-            st.subheader("Prediction Confidence")
+        confidence_data = (
+            results["Model Confidence"].dropna()
+        )
 
-            confidence_data = results[
-                "Model Confidence"
-            ].dropna()
+        if len(confidence_data) > 0:
 
-            if len(confidence_data) > 0:
+            st.metric(
+                "Average Confidence",
+                f"{confidence_data.mean():.2f}%"
+            )
 
-                st.metric(
-                    "Average Confidence",
-                    f"{confidence_data.mean():.2f}%"
-                )
+            fig = px.histogram(
+                confidence_data,
+                nbins=20,
+                title="Model Confidence Distribution"
+            )
 
-                fig = px.histogram(
-                    confidence_data,
-                    nbins=20,
-                    title="Model Confidence Distribution"
-                )
-
-                st.plotly_chart(
-                    fig,
-                    use_container_width=True
-                )
+            st.plotly_chart(
+                fig,
+                use_container_width=True
+            )
 
         st.subheader("Important Model Features")
 
@@ -455,10 +587,9 @@ if st.session_state.results is not None:
             )
 
         else:
+
             st.info(
-                "This model does not expose feature_importances_. "
-                "We can add a model-appropriate explanation method "
-                "in a later upgrade."
+                "This model does not expose feature_importances_."
             )
 
         st.caption(
@@ -467,40 +598,90 @@ if st.session_state.results is not None:
             "not the reason for an individual prediction."
         )
 
+
     # ---------------- MODEL INFORMATION ----------------
 
     elif page == "Model Information":
 
         st.header("🤖 Model Information")
 
-        st.write("Model file: cybersentinel_model.pkl")
+        st.write(
+            "Model file: cybersentinel_model_v2.pkl"
+        )
 
-        st.write("Input feature count:", len(features))
+        st.write(
+            "Algorithm: Random Forest Classifier"
+        )
 
-        st.write("Model type:", type(model).__name__)
+        st.write(
+            "Number of Trees: 150"
+        )
+
+        st.write(
+            "Input Feature Count:",
+            len(features)
+        )
+
+        st.write(
+            "Attack Detection Threshold:",
+            threshold
+        )
+
+        st.write(
+            "Training Dataset: NSL-KDD"
+        )
 
         if hasattr(model, "classes_"):
+
             st.write(
-                "Model classes:",
+                "Model Classes:",
                 str(model.classes_)
             )
+
+        st.subheader("V2 Test Performance")
+
+        col1, col2 = st.columns(2)
+
+        col1.metric(
+            "Test Accuracy",
+            "80.19%"
+        )
+
+        col2.metric(
+            "Attack Precision",
+            "96.95%"
+        )
+
+        col3, col4 = st.columns(2)
+
+        col3.metric(
+            "Attack Recall",
+            "67.31%"
+        )
+
+        col4.metric(
+            "Attack F1-Score",
+            "79.46%"
+        )
+
+        st.info(
+            "These metrics are from the separate NSL-KDD test "
+            "dataset. They do not guarantee the same performance "
+            "on live network traffic or other datasets."
+        )
 
         st.subheader("Model Input Features")
 
         st.write(features)
 
-        st.info(
-            "This application uses a previously trained "
-            "machine learning model. Accuracy and other "
-            "evaluation metrics must be calculated using "
-            "a separate labelled test dataset."
-        )
 
     # ---------------- DOWNLOAD REPORTS ----------------
 
     st.divider()
 
     st.header("📥 Download Security Reports")
+
+    # ---------------- CSV REPORT ----------------
 
     csv_data = results.to_csv(
         index=False
@@ -513,7 +694,8 @@ if st.session_state.results is not None:
         mime="text/csv"
     )
 
-    # PDF REPORT
+
+    # ---------------- PDF REPORT ----------------
 
     def create_pdf():
 
@@ -535,7 +717,9 @@ if st.session_state.results is not None:
             )
         )
 
-        elements.append(Spacer(1, 20))
+        elements.append(
+            Spacer(1, 20)
+        )
 
         elements.append(
             Paragraph(
@@ -546,21 +730,36 @@ if st.session_state.results is not None:
             )
         )
 
-        elements.append(Spacer(1, 20))
+        elements.append(
+            Spacer(1, 20)
+        )
 
         table_data = [
             ["Metric", "Value"],
             ["Total Records", str(total)],
             ["Normal Traffic", str(normal)],
             ["Suspicious Traffic", str(suspicious)],
-            ["Suspicious Rate", f"{detection_rate:.2f}%"]
+            [
+                "Suspicious Rate",
+                f"{detection_rate:.2f}%"
+            ],
+            [
+                "Model",
+                "Random Forest V2"
+            ],
+            [
+                "Detection Threshold",
+                str(threshold)
+            ]
         ]
 
         elements.append(
             Table(table_data)
         )
 
-        elements.append(Spacer(1, 20))
+        elements.append(
+            Spacer(1, 20)
+        )
 
         elements.append(
             Paragraph(
@@ -577,12 +776,14 @@ if st.session_state.results is not None:
 
         return buffer.getvalue()
 
+
     st.download_button(
         "Download PDF Security Report",
         data=create_pdf(),
         file_name="cybersentinel_security_report.pdf",
         mime="application/pdf"
     )
+
 
 else:
 
@@ -600,6 +801,7 @@ else:
     - AI Insights
     - Model Information
     """)
+
 
 # ---------------- FOOTER ----------------
 
